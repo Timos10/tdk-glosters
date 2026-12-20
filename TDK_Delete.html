@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T.D.K. Glosters | Breeding Manager</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f4ed;color:#20362d;font:16px system-ui,sans-serif}header{background:#173a2f;color:#fff;padding:26px max(22px,calc((100% - 1100px)/2))}h1{margin:0;font: bold clamp(25px,5vw,40px) Georgia,serif}header p{margin:5px 0 0;color:#deebd9}main{max-width:1144px;margin:auto;padding:22px}section,fieldset,article{border:1px solid #cad6c8;border-radius:12px;background:white;padding:18px;margin:0 0 16px;min-width:0}fieldset{background:#fafcf8}legend{font-weight:700}h2,h3{margin:0 0 12px}label{display:grid;gap:5px;font-weight:600}input,select,textarea,button{font:inherit;padding:8px 10px;border-radius:7px;border:1px solid #83978c;background:white;color:inherit;min-width:0}button{cursor:pointer;font-weight:600}button.primary,button[aria-pressed="true"]{background:#235341;color:white;border-color:#235341}button:hover{box-shadow:0 0 0 2px #98ad9c}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #956a20;outline-offset:2px}.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.stack{margin-top:14px}details{margin-top:14px}summary{cursor:pointer;font-weight:700}.check{display:inline-flex;align-items:center;padding:6px}.muted,small{color:#4a6357}.status{min-height:1.5em;margin:0 0 10px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;margin-top:8px}th,td{text-align:left;padding:8px;border-bottom:1px solid #ced8cb}p{margin:8px 0}.wide{grid-column:1/-1}[hidden]{display:none!important}
+@media print{@page{size:A4;margin:12mm}body{background:white;color:black;font:10pt Arial}header,#tabs,#status,main>section:not(#printing),#printing>h2,#printing>.grid,#print-go{display:none!important}main{padding:0;max-width:none}#printing{border:0;padding:0;margin:0}#print-preview{margin:0}tr{break-inside:avoid}th,td{padding:5px} .print-notes{min-height:65px;white-space:pre-wrap;border:1px solid #888;padding:8px}} </style>
+<header><h1>T.D.K. Glosters</h1><p>Offline Breeding Manager · Delete update</p></header>
+<main>
+<div class="row" id="tabs"><button data-tab="cages" aria-pressed="true">Breeding cages</button><button data-tab="birds" aria-pressed="false">Bird register</button><button data-tab="printing" aria-pressed="false">Print records</button><button data-tab="backups" aria-pressed="false">Backups</button></div>
+<p id="status" class="status" role="status"></p>
+<section id="cages">
+<h2>Breeding cages</h2>
+<form id="cage-form" class="row"><label>Breeding year<input name="year" type="number" min="1900" max="9999" required></label><label>Cage number<input name="cage" required placeholder="e.g. 12"></label><button class="primary">Open or add cage</button></form>
+<div class="row stack"><label>Saved cage<select id="cage-list"></select></label></div>
+<div id="rounds" class="stack"></div>
+</section>
+<section id="birds" hidden>
+<h2>Bird register</h2>
+<label>Search by full or partial ring number<input id="search" type="search" placeholder="Enter a ring number"></label>
+<div id="matches" class="row stack"></div>
+<div id="profile" class="stack"></div>
+<details id="bird-editor" open><summary>Add or edit a bird</summary><form id="bird-form" class="grid stack"></form></details>
+</section>
+<section id="printing" hidden><h2>Print records</h2><div class="grid"><label>Record type<select id="print-type"><option value="bird">Individual bird</option><option value="register">Full bird register</option><option value="cage">Breeding cage / round</option><option value="blank">Blank breeding record</option><option value="blankbird">Blank bird record</option></select></label><label>Bird<select id="print-bird"></select></label><label>Cage<select id="print-cage"></select></label><label>Round<select id="print-round"><option>1</option><option>2</option><option>3</option></select></label></div><button id="print-go" class="primary stack">Print record</button><div id="print-preview" class="stack"></div></section><section id="backups" hidden>
+<h2>Backups</h2>
+<p>Records are stored in this browser. Keep the HTML file in the same location and download a JSON backup regularly. Restore that backup to move your records to another computer or browser.</p>
+<div class="row stack"><button id="export" class="primary">Download backup</button><label>Choose a JSON backup<input id="import" type="file" accept=".json,application/json"></label><button id="restore">Restore selected backup</button></div>
+</section>
+<datalist id="rings"></datalist>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const storageKey = 'tdk-glosters-breeding-v1';
+const empty = () => ({version:1,birds:[],cages:[]});
+let data = empty();
+let activeCage = -1, activeRound = 0, activeBird = '', storageReady = true;
+const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const key = value => String(value ?? '').trim().toUpperCase();
+const bird = (ring, source=data) => key(ring) ? source.birds.find(b => key(b.ring) === key(ring)) : undefined;
+const birdStatus = b => b?.status === 'To Keep' || !b?.status ? 'Alive – in stock' : b.status;
+const availableBird = b => !['Sold','Died'].includes(birdStatus(b));
+const clone = value => JSON.parse(JSON.stringify(value));
+const dateFields = [
+ ['first','First egg laid'],['set','Set date (real eggs returned)'],
+ ['hatchedOn','Actual hatch date']
+];
+const legacyRoundDates = [
+ ['weaned','Weaning started'],
+ ['separated','Separated from parents'],['flights','Moved to flights']
+];
+const countFields = [['laid','Total eggs laid'],['full','Full eggs'],['clear','Clear eggs'],['hatched','Young hatched']];
+const showDescriptions = ["Buff Dark Crest Corona Cock Flighted","Buff Dark Crest Corona Hen Flighted","Buff Consort Cock Flighted","Buff Consort Hen Flighted","Buff Dark Crest Corona Cock Unflighted","Buff Dark Crest Corona Hen Unflighted","Buff Consort Cock Unflighted","Buff Consort Hen Unflighted","Buff 75% Dark 25% Light to Self Corona Cock Flighted","Buff 75% Dark 25% Light to Self Corona Hen Flighted","Buff 75% Dark 25% Light to Self Consort Cock Flighted","Buff 75% Dark 25% Light to Self Consort Hen Flighted","Buff 75% Dark 25% Light to Self Corona Cock Unflighted","Buff 75% Dark 25% Light to Self Corona Hen Unflighted","Buff 75% Dark 25% Light to Self Consort Cock Unflighted","Buff 75% Dark 25% Light to Self Consort Hen Unflighted","Yellow Dark or Grizzle Crest Corona Cock Fltd/Unfltd (inc. Yell. Cinn.)","Yellow Dark or Grizzle Crest Corona Hen Fltd/Unfltd (inc. Yell. Cinn.)","Yellow Consort Cock Fltd/Unfltd (inc. Yell. Cinn.)","Yellow Consort Hen Fltd/Unfltd (inc. Yell. Cinn.)","Buff Cinn/Vis Cinn Corona Cock/Hen Fltd/Unfltd","Buff Cinn/Vis Cinn Consort Cock/Hen Fltd/Unfltd","White or Allied to White Corona Cock Fltd/Unfltd","White or Allied to White Corona Hen Fltd/Unfltd","White or Allied to White Consort Cock Fltd/Unfltd","White or Allied to White Consort Hen Fltd/Unfltd","Buff Clear or Grizzle Crest Corona Cock/Hen Fltd/Unfltd","Junior Corona Cock or Hen Flighted/Unflighted","Junior Consort Cock or Hen Flighted/Unflighted","Any new coloured Gloster Corona flighted","Any new coloured Gloster Corona unflighted","Any new coloured Gloster Consort flighted","Any new coloured Gloster Consort unflighted"];
+const eggCheckDays = 7;
+const eggsChecked = round => round.eggsChecked ?? Boolean(round.checked);
+const checks = ['Nest','Incubation','Feeding','Cock','Hen','Pair'];
+const dateString = value => value ? value.split('-').reverse().join('/') : '—';
+function report(message) { $('status').textContent = message; }
+function validate(source) {
+  if (source?.version !== 1 || !Array.isArray(source.birds) || !Array.isArray(source.cages)) throw Error('Choose a backup from this breeding manager.');
+  const rings = new Set();
+  for (const b of source.birds) {
+    if (!b || typeof b.ring !== 'string' || !key(b.ring) || rings.has(key(b.ring))) throw Error('The backup contains an invalid or duplicate ring number.');
+    rings.add(key(b.ring));
+  }
+  const cages = new Set();
+  const youngsters = new Set();
+  for (const cage of source.cages) {
+    const id = cage && cage.year + '/' + key(cage.cage);
+    if (!cage || !/^\d{4}$/.test(cage.year) || typeof cage.cage !== 'string' || !key(cage.cage) || cages.has(id) || !Array.isArray(cage.rounds) || cage.rounds.length !== 3) throw Error('The backup contains an invalid cage.');
+    cages.add(id);
+    for (const round of cage.rounds) {
+      if (!round || !Array.isArray(round.young) || !Array.isArray(round.checks || []) || (round.eggDates && typeof round.eggDates !== 'string')) throw Error('The backup contains an invalid round.');
+      for (const ring of round.young) {
+        if (!rings.has(key(ring)) || youngsters.has(key(ring))) throw Error('The backup contains an invalid youngster link.');
+        youngsters.add(key(ring));
+      }
+    }
+  }
+}
+try {
+  const saved = localStorage.getItem(storageKey);
+  if (saved) { const parsed = JSON.parse(saved); validate(parsed); data = parsed; }
+} catch { storageReady = false; report('Saved records could not be opened. You can restore a known backup from the Backups tab.'); }
+function commit(next, message, restoring=false) {
+  if (!storageReady && !restoring) { report('Restore a known backup before saving changes.'); return false; }
+  try { validate(next); localStorage.setItem(storageKey, JSON.stringify(next)); }
+  catch (error) { report('Could not save. ' + error.message); return false; }
+  data = next; storageReady = true; report(message); renderRings(); return true;
+}
+function input(name,label,value='',type='text',attributes='') {
+  return '<label>'+h(label)+'<input name="'+name+'" type="'+type+'" value="'+h(value)+'" '+attributes+'></label>';
+}
+function options(name,label,items,current='') {
+  return '<label>'+h(label)+'<select name="'+name+'">'+items.map(value => '<option'+(value===current?' selected':'')+'>'+h(value)+'</option>').join('')+'</select></label>';
+}
+function descriptionPicker(name,label,value='',sex='') {
+  const available=showDescriptions.filter(description=>{
+    const other=sex==='Cock'?'Hen':'Cock';
+    return !sex || !description.includes(other) || description.includes(sex);
+  });
+  return '<label>Choose '+h(label.toLowerCase())+' from show classes<select data-description-for="'+name+'">'+
+    '<option value="">Choose a description</option><option value="__manual__">Enter description manually</option>'+
+    available.map(description=>'<option value="'+h(description)+'"'+(description===value?' selected':'')+'>'+h(description)+'</option>').join('')+
+    '</select></label>'+input(name,label+' (or type manually)',value,'text','placeholder="Type your own description here"');
+}
+function syncDescriptionPicker(form,name) {
+  const picker=form.querySelector('[data-description-for="'+name+'"]');
+  if (picker) picker.value=showDescriptions.includes(form.elements[name].value)?form.elements[name].value:(form.elements[name].value?'__manual__':'');
+}
+function pickDescription(event) {
+  const name=event.target.dataset.descriptionFor;
+  if (!name || !event.target.value) return;
+  if(event.target.value==='__manual__'){event.currentTarget.elements[name].focus();return;}
+  event.currentTarget.elements[name].value=event.target.value;
+}
+function readForm(form) { return Object.fromEntries([...new FormData(form)].map(([name,value])=>[name,value.trim()])); }
+function renderRings() { $('rings').innerHTML=data.birds.filter(availableBird).map(b=>'<option value="'+h(b.ring)+'">'+h(b.description || b.colour)+'</option>').join(''); }
+function show(tab) {
+  for (const button of $('tabs').querySelectorAll('button')) {
+    const selected = button.dataset.tab === tab;
+    $(button.dataset.tab).hidden = !selected;
+    button.setAttribute('aria-pressed', selected);
+  }
+}
+$('tabs').onclick = event => {
+  const tab=event.target.dataset.tab;
+  if (!tab) return;
+  if (tab==='birds' && $('round-form')?.dataset.dirty) {
+    return report('Save round to update the Bird register with any changes to the cock or hen.');
+  }
+  show(tab);
+  if(tab==='printing') refreshPrint();
+};
+function blankRound() { return {young:[],checks:[],days:'14'}; }
+function refreshCages() {
+  $('cage-list').innerHTML = '<option value="">Choose a cage</option>'+data.cages.map((c,index)=>({c,index})).sort((a,b)=>b.c.year-a.c.year||a.c.cage.localeCompare(b.c.cage,undefined,{numeric:true})).map(({c,index})=>'<option value="'+index+'">'+h(c.year)+' · Cage '+h(c.cage)+'</option>').join('');
+  $('cage-list').value = activeCage < 0 ? '' : activeCage;
+  renderRound();
+}
+$('cage-form').elements.year.value = new Date().getFullYear();
+$('cage-form').onsubmit = event => {
+  event.preventDefault();
+  if (!canLeave($('round-form'),$('young-form'))) return;
+  const {year,cage} = readForm(event.target);
+  if (!cage) return report('Enter a cage number.');
+  let index = data.cages.findIndex(c=>c.year===year && key(c.cage)===key(cage));
+  if (index<0) {
+    const next=clone(data);
+    index=next.cages.push({year,cage,rounds:Array.from({length:3},blankRound)})-1;
+    if (!commit(next,'Cage added.')) return;
+  }
+  activeCage=index; activeRound=0; refreshCages(); report("Opened cage "+cage+" for "+year+".");
+};
+$('cage-list').onchange = event => { if (!canLeave($('round-form'),$('young-form'))) {event.target.value=activeCage<0?'':activeCage;return;} activeCage=event.target.value===''?-1:Number(event.target.value); activeRound=0; renderRound(); };
+function due(set,days) {
+  if (!set || days==='' || !Number.isInteger(Number(days))) return '';
+  const day=new Date(set+'T00:00:00Z');
+  if (Number.isNaN(day.getTime())) return '';
+  day.setUTCDate(day.getUTCDate()+Number(days));
+  return day.toISOString().split('T')[0];
+}
+function renderRound() {
+  const cage=data.cages[activeCage];
+  if (!cage) { $('rounds').innerHTML='<p class="muted">Open or add a cage to start recording a round.</p>'; return; }
+  const round=cage.rounds[activeRound];
+  const pairing = [['cock','Cock'],['hen','Hen']].map(([name,label]) =>
+    '<fieldset><legend>'+label+'</legend><div class="grid">'+
+    input(name,label+' ring number',round[name],'text','list="rings"')+
+    descriptionPicker(name+'Description',label+' description',bird(round[name])?.description || round[name+'Description'],label)+
+    '</div><p class="muted">'+h(parentSummary(bird(round[name])))+'</p></fieldset>').join('');
+  $('rounds').innerHTML = '<h3>'+h(cage.year)+' · Cage '+h(cage.cage)+'</h3><div class="row" id="round-tabs">'+cage.rounds.map((_,i)=>'<button data-round="'+i+'" aria-pressed="'+(i===activeRound)+'">Round '+(i+1)+'</button>').join('')+'</div>'+
+  '<form id="round-form" class="stack"><div class="grid">'+pairing+'</div>'+
+  '<fieldset><legend>Eggs and dates</legend><div class="grid">'+dateFields.map(([name,label])=>input(name,label,round[name],'date',name==='set'?'id="set-date"':'')).join('')+
+  countFields.map(([name,label])=>input(name,label,round[name],'number','min="0" step="1"')).join('')+
+  input('days','Days from setting to hatch',round.days ?? '14','number','min="1" max="60" required')+
+  '<div><strong>Eggs due to be checked on</strong><br><output id="egg-check-due" for="set-date">'+h(dateString(due(round.set,eggCheckDays)))+'</output> '+
+  '<label class="check"><input type="checkbox" name="eggsChecked" '+(eggsChecked(round)?'checked':'')+'>Eggs checked</label>'+
+  (round.checked?'<p><small>Previously recorded check date '+h(dateString(round.checked))+'</small></p>':'')+'</div>'+
+  '<label>Expected hatch date<output id="due">'+h(dateString(due(round.set,round.days ?? '14')))+'</output></label>'+
+  input('eggDates','Individual egg dates (comma-separated, YYYY-MM-DD)',round.eggDates,'text','placeholder="Optional"')+'</div></fieldset>'+
+  '<fieldset><legend>Breeding checks</legend>'+checks.map(check=>'<label class="check"><input type="checkbox" name="checks" value="'+check+'" '+((round.checks||[]).includes(check)?'checked':'')+'>'+check+'</label>').join('')+'</fieldset>'+
+  '<fieldset><legend>After hatching</legend>'+input('ringed','Rings fitted on',round.ringed,'date')+'</fieldset>'+
+  (legacyRoundDates.some(([name])=>round[name])?'<details><summary>Previously saved round dates</summary>'+
+    legacyRoundDates.filter(([name])=>round[name]).map(([name,label])=>'<p>'+h(label)+' · '+h(dateString(round[name]))+'</p>').join('')+'</details>':'')+
+  '<fieldset><label>Breeding notes<textarea name="notes" rows="4">'+h(round.notes)+'</textarea></label></fieldset>'+
+  '<div class="row"><button class="primary">Save round</button>'+(activeRound>0?'<button type="button" id="carry">Use pair from previous round</button>':'')+'</div></form>'+
+  '<h3 class="stack">Youngsters</h3>'+youngTable(round)+'<form id="young-form" class="grid stack">'+
+  input('ring','Full closed-ring number','','text','required')+descriptionPicker('description','Bird description')+
+  options('sex','Sex',['','Cock','Hen'])+options('status','Status',['','To Keep','Alive – in stock','To Go','Sold','Died'])+
+  input('ringed','Ring fitted on','','date')+input('weaned','Weaning started','','date')+
+  input('separated','Separated on','','date')+input('flights','Moved to flights','','date')+
+  '<div class="row"><button class="primary">Save youngster</button><button type="reset">Clear</button></div></form>';
+  $('round-tabs').onclick=event=>{if(event.target.dataset.round!==undefined && canLeave($('round-form'),$('young-form'))) {activeRound=Number(event.target.dataset.round);renderRound();}};
+  const form=$('round-form');
+  form.oninput=event=>{
+    form.dataset.dirty='yes';
+    $('egg-check-due').textContent=dateString(due(form.elements.set.value,eggCheckDays));
+    $('due').textContent=dateString(due(form.elements.set.value,form.elements.days.value));
+    pickDescription(event);
+    if (['cock','hen'].includes(event.target.name)) {
+      const name=event.target.name+'Description';
+      form.elements[name].value=birdDescription(bird(event.target.value));
+      syncDescriptionPicker(form,name);
+    }
+    if (['cockDescription','henDescription'].includes(event.target.name)) syncDescriptionPicker(form,event.target.name);
+  };
+  form.onsubmit=saveRound;
+  if ($('carry')) $('carry').onclick=()=>{
+    const previous=cage.rounds[activeRound-1];
+    for(const name of ['cock','hen']) {
+      form.elements[name].value=previous[name] || '';
+      form.elements[name+'Description'].value=bird(previous[name])?.description || previous[name+'Description'] || '';
+      syncDescriptionPicker(form,name+'Description');
+    }
+    form.dataset.dirty='yes';report('Pair copied into the form. Save this round to keep it.');
+  };
+  $('young-form').onsubmit=saveYoung;
+  $('young-form').oninput=event=>{
+    const form=event.currentTarget;
+    form.dataset.dirty='yes';
+    pickDescription(event);
+    if (event.target.name==='description') syncDescriptionPicker(form,'description');
+  };
+  $('young-form').onreset=()=>{ delete $('young-form').dataset.edit; delete $('young-form').dataset.dirty; $('young-form').elements.ring.readOnly=false; };
+  for (const button of $('rounds').querySelectorAll('[data-young]')) button.onclick=()=>editYoung(button.dataset.young);
+}
+function canLeave(...forms) { return !forms.some(form=>form?.dataset.dirty) || confirm('Leave this form and discard unsaved edits?'); }
+function ensureBird(source,ring,description='',sex='') {
+  let record=bird(ring,source);
+  if (!record) { record={ring,description,sex}; source.birds.push(record); }
+  return record;
+}
+function ancestorsContain(source,start,target,visited=new Set()) {
+  if (!start) return false;
+  if (key(start)===key(target)) return true;
+  if (visited.has(key(start))) return false;
+  visited.add(key(start));
+  const record=bird(start,source);
+  return !!record && (ancestorsContain(source,record.sire,target,visited)||ancestorsContain(source,record.dam,target,visited));
+}
+function saveRound(event) {
+  event.preventDefault();
+  const form=event.target, fields=readForm(form);
+  const next=clone(data), round=next.cages[activeCage].rounds[activeRound];
+  if (fields.cock && key(fields.cock)===key(fields.hen)) return report('Choose different birds for cock and hen.');
+  const marked=Number(fields.full)+Number(fields.clear);
+  if (fields.laid!=='' && (marked>Number(fields.laid)||Number(fields.hatched)>Number(fields.laid))) return report('Full plus clear eggs and young hatched must each fit within the total laid.');
+  if (fields.hatched!=='' && Number(fields.hatched)<round.young.length) return report('Young hatched cannot be fewer than the youngsters already recorded.');
+  const dates=fields.eggDates.split(',').map(value=>value.trim()).filter(Boolean);
+  if (dates.some(value=>!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number.isNaN(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value)) return report('Enter individual egg dates as YYYY-MM-DD, separated by commas.');
+  if (dates.length) {
+    dates.sort();
+    if (!fields.first) fields.first=dates[0];
+    if (fields.laid==='') fields.laid=String(dates.length);
+    if (dates.length>Number(fields.laid)||marked>Number(fields.laid)||Number(fields.hatched)>Number(fields.laid)) return report('Check the egg dates and total laid.');
+  }
+  fields.eggDates=dates.join(', ');
+  for (const name of ['cock','hen']) {
+    if (!fields[name]) continue;
+    const sex=name==='cock'?'Cock':'Hen';
+    const record=ensureBird(next,fields[name],fields[name+'Description'],sex);
+    if(!availableBird(record) && key(round[name])!==key(fields[name])) return report(record.ring+' is sold or deceased and cannot be added to a new pairing.');
+    if (record.sex && record.sex!==sex) return report(record.ring+' is already recorded as '+record.sex.toLowerCase()+'.');
+    record.sex=sex;
+    if (fields[name+'Description']) record.description=fields[name+'Description'];
+    fields[name]=record.ring;
+  }
+  for (const ring of round.young) {
+    if ([fields.cock,fields.hen].some(parent=>ancestorsContain(next,parent,ring))) return report('This pairing would create a circular pedigree.');
+    Object.assign(bird(ring,next),{sire:fields.cock,dam:fields.hen});
+  }
+  fields.eggsChecked=Boolean(form.elements.eggsChecked?.checked);
+  fields.checks=new FormData(form).getAll('checks');
+  Object.assign(round,fields);
+  if (!canLeave($('young-form'))) return;
+  if (commit(next,'Round saved.')) { renderRound(); refreshBirds(); }
+}
+function youngTable(round) {
+  if (!round.young.length) return '<p class="muted">Add each youngster when you know its ring number.</p>';
+  return '<div class="scroll"><table><thead><tr>'+['Ring number','Bird description','Sex','Ring fitted','Weaning started','Separated','In flights','Status'].map(label=>'<th scope="col">'+label+'</th>').join('')+'</tr></thead><tbody>'+
+  round.young.map(ring=>{
+    const b=bird(ring);
+    return '<tr><td><button type="button" data-young="'+h(ring)+'">'+h(ring)+'</button></td>'+
+      [b.description||b.colour,b.sex,dateString(b.ringed),dateString(b.weaned),dateString(b.separated),dateString(b.flights),b.status].map(value=>'<td>'+h(value||'—')+'</td>').join('')+'</tr>';
+  }).join('')+'</tbody></table></div>';
+}
+function editYoung(ring) {
+  const form=$('young-form');
+  if (!canLeave(form)) return;
+  form.reset();
+  const record=bird(ring);
+  for(const field of form.elements) if(field.name) field.value=record[field.name]||'';
+  form.elements.description.value=record.description||record.colour||'';
+  syncDescriptionPicker(form,'description');
+  form.dataset.edit=ring;
+  form.elements.ring.readOnly=true;
+  form.elements.description.focus();
+}
+function saveYoung(event) {
+  event.preventDefault();
+  const form=event.target, fields=readForm(form);
+  if (!fields.ring) return report('Enter the full closed-ring number.');
+  if ($('round-form').dataset.dirty) return report('Save the round before saving its youngsters.');
+  const next=clone(data), round=next.cages[activeCage].rounds[activeRound];
+  if (!round.cock || !round.hen) return report('Save both parents on this round first.');
+  const existing=bird(fields.ring,next);
+  if (existing && !form.dataset.edit) return report('That ring is already in the register. Click its row to edit it if it belongs to this round.');
+  if ([round.cock,round.hen].some(parent=>ancestorsContain(next,parent,fields.ring))) return report('This ring would create a circular pedigree.');
+  if (!existing && round.hatched && round.young.length>=Number(round.hatched)) return report('Update the number hatched before adding another youngster.');
+  const record=existing || ensureBird(next,fields.ring);
+  if ((fields.sex==='Cock' && next.cages.some(c=>c.rounds.some(r=>key(r.hen)===key(fields.ring)))) ||
+      (fields.sex==='Hen' && next.cages.some(c=>c.rounds.some(r=>key(r.cock)===key(fields.ring))))) return report('That sex conflicts with a recorded pairing.');
+  Object.assign(record,fields,{sire:round.cock,dam:round.hen});
+  if (!existing) round.young.push(record.ring);
+  if (commit(next,'Youngster saved and linked to both parents.')) {renderRound();refreshBirds();}
+}
+function birdDescription(record) { return record?.description || record?.colour || ''; }
+function parentSummary(record) {
+  if (!record || (!record.sire && !record.dam)) return 'Parents not recorded';
+  return 'Cock '+(record.sire||'unknown')+' · Hen '+(record.dam||'unknown');
+}
+function refreshBirds() {
+  const query=key($('search').value);
+  const matches=data.birds.filter(b=>key(b.ring).includes(query)).sort((a,b)=>a.ring.localeCompare(b.ring,undefined,{numeric:true}));
+  $('matches').innerHTML=matches.length?matches.slice(0,60).map(b=>'<button data-ring="'+h(b.ring)+'">'+h(b.ring)+'</button>').join('')+(matches.length>60?'<small>Showing the first 60. Refine your search.</small>':''):'<p class="muted">No matching birds.</p>';
+  renderProfile();
+}
+$('search').oninput=refreshBirds;
+function birdLink(ring) {
+  return ring ? (bird(ring)?'<button data-ring="'+h(ring)+'">'+h(ring)+'</button>':h(ring)) : 'Unknown';
+}
+function birthRound(ring) { return data.cages.flatMap(c=>c.rounds).find(r=>r.young.some(value=>key(value)===key(ring))); }
+function parentRings(record) {
+  const round=birthRound(record.ring);
+  return {sire:round?.cock || record.sire,dam:round?.hen || record.dam};
+}
+function renderProfile() {
+  const b=bird(activeBird);
+  if (!b) { $('profile').innerHTML='';return; }
+  const pairing=data.cages.flatMap((c,ci)=>c.rounds.flatMap((r,i)=>[r.cock,r.hen].some(ring=>key(ring)===key(b.ring))?[{c,ci,r,i}]:[]));
+  const registered=data.birds.filter(y=>{
+    const parents=parentRings(y);
+    return [parents.sire,parents.dam].some(ring=>key(ring)===key(b.ring));
+  });
+  const totals=new Map();
+  for(const {c,r} of pairing) {
+    const summary=totals.get(c.year)||{hatched:0,ringed:0,unknown:0};
+    summary.hatched+=Number(r.hatched)||0;
+    summary.ringed+=r.young.length;
+    summary.unknown+=Number(r.hatched===''||r.hatched===undefined);
+    totals.set(c.year,summary);
+  }
+  const parents=parentRings(b);
+  const parentDetails=[['Cock',parents.sire],['Hen',parents.dam]].map(([label,ring])=>{
+    const parent=bird(ring);
+    const grandparents=parent ? parentRings(parent) : {};
+    return '<p><strong>'+label+'</strong> '+birdLink(ring)+'<br><small>Grandparents through '+label.toLowerCase()+'</small> '+birdLink(grandparents.sire)+' / '+birdLink(grandparents.dam)+'</p>';
+  }).join('');
+  $('profile').innerHTML='<article><h3>'+h(b.ring)+'</h3><p>'+h([birdDescription(b),b.sex,birdStatus(b)].filter(Boolean).join(' · '))+'</p><div class="grid">'+parentDetails+'</div>'+
+    '<div class="grid">'+purchaseFields.map(([name,label])=>'<p><strong>'+h(label)+'</strong><br>'+h(name==='purchaseDate'?dateString(b[name]):name==='purchasePrice'&&b[name]!==undefined&&b[name]!==''?'£'+Number(b[name]).toFixed(2):b[name]||'—')+'</p>').join('')+'</div>'+
+    '<p><strong>'+registered.length+' registered offspring</strong></p>'+
+    [...totals].sort(([a],[b])=>b-a).map(([year,counts])=>'<p>'+h(year)+' · '+counts.hatched+' recorded hatched · '+counts.ringed+' ringed'+(counts.unknown?' · '+counts.unknown+' round(s) awaiting hatch count':'')+'</p>').join('')+
+    '<div class="row">'+registered.map(y=>birdLink(y.ring)).join('')+'</div>'+
+    '<div class="stack">'+(pairing.length?'<h3>Pairings and rounds</h3>':'')+pairing.map(({c,ci,r,i})=>'<p><button data-cage="'+ci+'" data-open-round="'+i+'">'+h(c.year)+' · Cage '+h(c.cage)+' · Round '+(i+1)+'</button> With '+birdLink(key(r.cock)===key(b.ring)?r.hen:r.cock)+' · '+h(r.hatched===''||r.hatched===undefined?'Hatch count pending':r.hatched+' hatched')+'</p>').join('')+'</div>'+
+    '<p>Status date: '+h(dateString(b.statusDate))+'</p><p style="white-space:pre-wrap">'+h(b.statusNotes||'')+'</p><div class="row"><button data-edit-bird="'+h(b.ring)+'">Edit bird</button><button style="color:#a12626" data-delete-bird="'+h(b.ring)+'">Delete bird</button></div></article>';
+}
+const purchaseFields=[['breeder','Breeder name','text',''],['bloodline','Bloodline','text',''],['purchasedFrom','Purchased from','text',''],['purchaseDate','Date purchased','date',''],['purchasePrice','Purchase price (£)','number','min="0" step="0.01"']];
+function renderBirdForm(record={}) {
+  const form=$('bird-form');
+  const parents=parentRings(record);
+  form.innerHTML=input('ring','Full ring number',record.ring,'text',record.ring?'readonly':'required')+
+    descriptionPicker('description','Description',birdDescription(record))+
+    options('sex','Sex',['','Cock','Hen'],record.sex||'')+purchaseFields.map(([name,label,type,attrs])=>input(name,label,record[name],type,attrs)).join('')+
+    options('status','Bird status',['Alive – in stock','To Go','Sold','Died'],birdStatus(record))+
+    input('statusDate','Status date (e.g. date of death)',record.statusDate,'date')+
+    '<label class="wide">Status notes<textarea name="statusNotes" rows="3">'+h(record.statusNotes)+'</textarea></label>'+
+    input('sire','Cock ring',parents.sire,'text',birthRound(record.ring)?'readonly':'list="rings"')+
+    input('dam','Hen ring',parents.dam,'text',birthRound(record.ring)?'readonly':'list="rings"')+
+    '<div class="row wide"><button class="primary">Save bird</button><button type="button" id="new-bird">New bird</button></div>';
+  form.dataset.edit=record.ring||'';
+  form.oninput=event=>{
+    pickDescription(event);
+    if (event.target.name==='description') syncDescriptionPicker(form,'description');
+  };
+  $('new-bird').onclick=()=>renderBirdForm();
+}
+$('birds').onclick=event=>{
+  const target=event.target;
+  if(target.dataset.ring) {activeBird=target.dataset.ring;renderProfile();}
+  if(target.dataset.cancelDelete) {renderProfile();return report('Deletion cancelled.');}
+  if(target.dataset.deleteBird) {
+    const ring=target.dataset.deleteBird, k=key(ring);
+    if(target.dataset.confirmed!=='yes') {
+      target.dataset.confirmed='yes';
+      target.textContent='Confirm delete '+ring;
+      target.insertAdjacentHTML('afterend','<button type="button" data-cancel-delete="yes">Cancel</button>');
+      return report('Click Confirm delete to permanently remove '+ring+' and its cage and pedigree links.');
+    }
+    const next=clone(data);next.birds=next.birds.filter(b=>key(b.ring)!==k);
+    for(const b of next.birds) for(const field of ['sire','dam']) if(key(b[field])===k) b[field]='';
+    for(const c of next.cages) for(const r of c.rounds) {
+      for(const field of ['cock','hen']) if(key(r[field])===k) {r[field]='';r[field+'Description']='';}
+      r.young=r.young.filter(v=>key(v)!==k);
+    }
+    if(commit(next,'Bird '+ring+' deleted.')) {activeBird='';refreshCages();refreshBirds();renderBirdForm();}
+    return;
+  }
+  if(target.dataset.editBird) {$('bird-editor').open=true;renderBirdForm(bird(target.dataset.editBird));$('bird-form').elements.description.focus();}
+  if(target.dataset.cage!==undefined && canLeave($('round-form'),$('young-form'))) {
+    activeCage=Number(target.dataset.cage);activeRound=Number(target.dataset.openRound);refreshCages();show('cages');
+  }
+};
+$('bird-form').onsubmit=event=>{
+  event.preventDefault();
+  const fields=readForm(event.target),next=clone(data);
+  if(!fields.ring) return report('Enter a ring number.');
+  if(bird(fields.ring,next)&&!event.target.dataset.edit) return report('That ring already exists. Search for it and choose Edit bird.');
+  if(fields.sire&&key(fields.sire)===key(fields.dam)) return report('The sire and dam must have different ring numbers.');
+  if([fields.sire,fields.dam].some(parent=>ancestorsContain(next,parent,fields.ring))) return report('This change would create a circular pedigree.');
+  const rounds=next.cages.flatMap(c=>c.rounds);
+  if ((fields.sex==='Cock' && rounds.some(r=>key(r.hen)===key(fields.ring))) ||
+      (fields.sex==='Hen' && rounds.some(r=>key(r.cock)===key(fields.ring)))) return report('That sex conflicts with a recorded pairing.');
+  Object.assign(ensureBird(next,fields.ring),fields);
+  if(commit(next,'Bird saved.')) {activeBird=fields.ring;refreshBirds();renderBirdForm(bird(activeBird));}
+};
+$('export').onclick=()=>{
+  if(!storageReady) return report('The existing records could not be opened.');
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='TDK_Breeding_Backup_'+new Date().toISOString().slice(0,10)+'.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+$('restore').onclick=async ()=>{
+  const file=$('import').files[0];
+  if(!file) return report('Choose a JSON backup first.');
+  try {
+    const next=JSON.parse(await file.text());validate(next);
+    if(!confirm('Replace the records in this browser with this backup?')) return;
+    if(commit(next,'Backup restored.',true)) {
+      activeCage=-1;activeRound=0;activeBird='';refreshCages();refreshBirds();renderBirdForm();
+      $('import').value='';
+    }
+  } catch(error) {report('Backup could not be restored. '+error.message);}
+};
+
+function refreshPrint(){
+ $('print-bird').innerHTML=data.birds.map(b=>'<option value="'+h(b.ring)+'">'+h(b.ring)+'</option>').join('');
+ $('print-cage').innerHTML=data.cages.map((c,i)=>'<option value="'+i+'">'+h(c.year+' · Cage '+c.cage)+'</option>').join('');
+ if(activeBird) $('print-bird').value=activeBird;
+ if(activeCage>=0) $('print-cage').value=String(activeCage);
+ $('print-round').value=String(activeRound+1); renderPrint();
+}
+function printTable(headers,rows){return '<table><thead><tr>'+headers.map(v=>'<th>'+h(v)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(v=>'<td>'+h(v??'')+'</td>').join('')+'</tr>').join('')+'</tbody></table>';}
+function renderPrint(){
+ const type=$('print-type').value, b=bird($('print-bird').value), c=$('print-cage').value===''?null:data.cages[Number($('print-cage').value)], rn=Number($('print-round').value), blank=type==='blank'||type==='blankbird';
+ let out='<h2>T.D.K. Glosters — '+h($('print-type').selectedOptions[0].textContent)+'</h2>';
+ if(type==='bird'||type==='blankbird'){
+ if(!blank&&!b){$('print-preview').innerHTML='No bird selected.';return false;}
+ const x=blank?{}:b, parents=blank?{}:parentRings(x);
+ out+=printTable(['Field','Details'],[['Ring number',x.ring],['Description',birdDescription(x)],['Sex',x.sex],['Status',blank?'':birdStatus(x)],['Status date',x.statusDate],['Status notes',x.statusNotes],['Cock ring',parents.sire],['Hen ring',parents.dam],...purchaseFields.map(([n,l])=>[l,n==='purchasePrice'&&x[n]!==undefined&&x[n]!==''?'£'+Number(x[n]).toFixed(2):x[n]])]);
+ }else if(type==='register'){
+ out+=printTable(['Ring','Description','Sex','Status','Cock','Hen','Breeder','Bloodline','Purchased from','Date','Price (£)'],data.birds.map(x=>{const p=parentRings(x);return [x.ring,birdDescription(x),x.sex,birdStatus(x),p.sire,p.dam,x.breeder,x.bloodline,x.purchasedFrom,x.purchaseDate,x.purchasePrice];}));
+ }else{
+ if(!blank&&!c){$('print-preview').innerHTML='No cage selected.';return false;}
+ const r=blank?blankRound():c.rounds[rn-1];
+ out+=printTable(['Field','Details'],[['Year',blank?'':c.year],['Cage',blank?'':c.cage],['Round',blank?'':rn],['Cock ring',r.cock],['Cock description',birdDescription(bird(r.cock))||r.cockDescription],['Hen ring',r.hen],['Hen description',birdDescription(bird(r.hen))||r.henDescription],...dateFields.map(([n,l])=>[l,r[n]]),...countFields.map(([n,l])=>[l,r[n]]),['Egg check due',due(r.set,7)],['Eggs checked',blank?'☐':eggsChecked(r)?'Yes':'No'],['Expected hatch',due(r.set,r.days??14)],['Incubation days',blank?'':r.days]]);
+ const rows=r.young.map(ring=>{const x=bird(ring)||{};return [ring,birdDescription(x),x.sex,x.ringed,x.weaned,x.separated,x.flights,x.status];});
+ while(rows.length<6)rows.push(Array(8).fill(''));
+ out+='<h3>Youngsters</h3>'+printTable(['Ring','Description','Sex','Ring fitted','Weaning','Separated','Flights','Status'],rows)+'<h3>Breeding notes</h3><div class="print-notes">'+h(r.notes)+'</div>';
+ }
+ $('print-preview').innerHTML=out;return true;
+}
+for(const id of ['print-type','print-bird','print-cage','print-round']) $(id).onchange=renderPrint;
+$('print-go').onclick=()=>{if(renderPrint())window.print();};
+
+renderRings();refreshCages();refreshBirds();renderBirdForm();
+</script>
+</html>
