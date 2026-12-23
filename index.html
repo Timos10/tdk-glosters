@@ -176,7 +176,7 @@ function validate(source) {
   }
 }
 const scopes=['https://graph.microsoft.com/Files.ReadWrite.AppFolder'];
-const home='https://timos10.github.io/TDK-Glosters/';
+const home='https://timos10.github.io/tdk-glosters/';
 let auth, account, folder, current=null, busy=false, ready=false, unsaved=false;
 const note=(s,bad=false)=>{ $('state').textContent=s; $('state').style.color=bad?'#982916':'#174530'; };
 function lock(v){busy=v; $('editor').inert=v; $('sync').disabled=v; $('login').disabled=v; $('logout').disabled=v;}
